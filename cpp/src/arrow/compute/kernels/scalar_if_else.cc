@@ -2703,19 +2703,29 @@ struct ChooseFunction : ScalarFunction {
   using ScalarFunction::ScalarFunction;
 
   Result<const Kernel*> DispatchBest(std::vector<TypeHolder>* types) const override {
-    // The first argument is always int64 or promoted to it. The kernel is dispatched
-    // based on the type of the rest of the arguments.
+    // The first argument is always int64 or promoted to it. The kernel reads every
+    // value argument as the type it is dispatched on, so the value arguments are
+    // promoted to a common type and all of them are matched against the signature.
     RETURN_NOT_OK(CheckArity(types->size()));
     EnsureDictionaryDecoded(types);
     if (types->front().id() != Type::INT64) {
       (*types)[0] = int64();
     }
-    if (auto type = CommonNumeric(types->data() + 1, types->size() - 1)) {
-      for (auto it = types->begin() + 1; it != types->end(); it++) {
-        *it = type;
-      }
+    TypeHolder* values = types->data() + 1;
+    const size_t num_values = types->size() - 1;
+    if (auto type = CommonNumeric(values, num_values)) {
+      ReplaceTypes(type, values, num_values);
     }
-    if (auto kernel = DispatchExactImpl(this, {types->front(), types->back()})) {
+    if (auto type = CommonBinary(values, num_values)) {
+      ReplaceTypes(type, values, num_values);
+    }
+    if (auto type = CommonTemporal(values, num_values)) {
+      ReplaceTypes(type, values, num_values);
+    }
+    if (HasDecimal(*types)) {
+      RETURN_NOT_OK(CastDecimalArgs(values, num_values));
+    }
+    if (auto kernel = DispatchExactImpl(this, *types)) {
       return kernel;
     }
     return arrow::compute::detail::NoMatchingKernel(this, *types);
@@ -2875,6 +2885,8 @@ const FunctionDoc choose_doc{
      "into the list of `values` arrays (i.e. index 0 selects the first of the\n"
      "`values` arrays). The output value is the corresponding value of the\n"
      "selected argument.\n"
+     "\n"
+     "All `values` must be of the same type or castable to a common type.\n"
      "\n"
      "If an index is null, the output will be null."),
     {"indices", "*values"}};

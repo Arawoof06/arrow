@@ -4012,6 +4012,37 @@ TEST(TestChooseKernel, DispatchBest) {
   // Other arguments promoted separately from index
   EXPECT_EQ((std::vector<TypeHolder>{int64(), int32(), int32()}),
             Check({int8(), int32(), uint8()}));
+  // Binary, temporal and decimal values are promoted too
+  EXPECT_EQ((std::vector<TypeHolder>{int64(), large_utf8(), large_utf8()}),
+            Check({int64(), utf8(), large_utf8()}));
+}
+
+// GH-55961
+TEST(TestChooseKernel, MixedValueTypes) {
+  auto indices = ArrayFromJSON(int64(), "[0, 1]");
+  CheckScalar("choose",
+              {indices, ArrayFromJSON(utf8(), R"(["a", "b"])"),
+               ArrayFromJSON(large_utf8(), R"(["c", "d"])")},
+              ArrayFromJSON(large_utf8(), R"(["a", "d"])"));
+  CheckScalar("choose",
+              {indices, ArrayFromJSON(timestamp(TimeUnit::SECOND), "[1, 2]"),
+               ArrayFromJSON(timestamp(TimeUnit::MILLI), "[1, 2]")},
+              ArrayFromJSON(timestamp(TimeUnit::MILLI), "[1000, 2]"));
+  CheckScalar("choose",
+              {indices, ArrayFromJSON(decimal128(3, 2), R"(["1.23", "1.24"])"),
+               ArrayFromJSON(decimal128(4, 3), R"(["1.234", "1.235"])")},
+              ArrayFromJSON(decimal128(4, 3), R"(["1.230", "1.235"])"));
+
+  // Values without a common type are rejected instead of being read as the
+  // type the kernel was dispatched on
+  auto CheckNoKernel = [&](Datum first, Datum second) {
+    EXPECT_RAISES_WITH_MESSAGE_THAT(
+        NotImplemented, ::testing::HasSubstr("has no kernel matching input types"),
+        CallFunction("choose", {indices, std::move(first), std::move(second)}));
+  };
+  CheckNoKernel(ArrayFromJSON(int64(), "[1, 2]"), ArrayFromJSON(utf8(), R"(["a", "b"])"));
+  CheckNoKernel(ScalarFromJSON(int64(), "1"), ArrayFromJSON(utf8(), R"(["a", "b"])"));
+  CheckNoKernel(ArrayFromJSON(int64(), "[1, 2]"), ArrayFromJSON(null(), "[null, null]"));
 }
 
 TEST(TestChooseKernel, Errors) {
